@@ -1,6 +1,7 @@
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { solveFast } from './fast.ts';
 
 export interface Puzzle {
   width: number;
@@ -27,7 +28,7 @@ export interface SolveResult {
 }
 
 // Cells: 0 unknown, 1 filled, 2 empty. Work is charged in DP table entries.
-export function solvePuzzle(p: Puzzle, budget = 100_000_000, probeLimit = 48): SolveResult {
+function retiredSolver(p: Puzzle, budget = 100_000_000, probeLimit = 48): SolveResult {
   const { width: W, height: H, clues } = p;
   const grid = new Uint8Array(W * H);
   const lengths = clues.map((_, l) => l < H ? W : H);
@@ -49,6 +50,7 @@ export function solvePuzzle(p: Puzzle, budget = 100_000_000, probeLimit = 48): S
   const canEmpty = new Uint8Array(stride);
   const fillDiff = new Int16Array(stride);
   const trialValues = new Uint8Array(grid.length);
+  const impact = new Float64Array(grid.length);
 
   function enqueue(l: number) {
     if (!queued[l]) { queued[l] = 1; queue.push(l); }
@@ -172,12 +174,14 @@ export function solvePuzzle(p: Puzzle, budget = 100_000_000, probeLimit = 48): S
       if (x + 1 < W && grid[i + 1] === 1) neighbors++;
       if (y > 0 && grid[i - W] === 1) neighbors++;
       if (y + 1 < H && grid[i + W] === 1) neighbors++;
-      candidates.push({ cell: i, score: neighbors * 10000 - missing[y] * missing[H + x] });
+      candidates.push({ cell: i, score: neighbors * 10000 - missing[y] * missing[H + x] + impact[i] });
     }
     candidates.sort((a, b) => b.score - a.score || a.cell - b.cell);
     let cell = branchCell(), value = 1, bestScore = -1;
+    const choices: { cell: number; value: number; score: number }[] = [];
     for (let t = 0; t < Math.min(probeLimit, candidates.length); t++) {
       const i = candidates[t].cell, mark = trail.length;
+      if (grid[i]) continue;
       setCell(i, 1); probes++;
       const a = propagate(), gainA = trail.length - mark;
       if (a === 2 || (a === 1 && unknown === 0)) return { status: a, cell: i, value: 1 };
@@ -186,7 +190,9 @@ export function solvePuzzle(p: Puzzle, budget = 100_000_000, probeLimit = 48): S
       undo(mark);
       if (a === 0) {
         setCell(i, 2);
-        return { status: propagate(), cell: -1, value: 2 };
+        const status = propagate();
+        if (status !== 1 || unknown === 0) return { status, cell: i, value: 2 };
+        continue;
       }
       setCell(i, 2); probes++;
       const b = propagate(), gainB = trail.length - mark;
@@ -194,17 +200,25 @@ export function solvePuzzle(p: Puzzle, budget = 100_000_000, probeLimit = 48): S
       if (b === 0) {
         undo(mark);
         for (const at of assigned) setCell(at, trialValues[at]);
-        return { status: propagate(), cell: -1, value: 1 };
+        const status = propagate();
+        if (status !== 1 || unknown === 0) return { status, cell: i, value: 1 };
+        continue;
       }
       const common = assigned.filter(at => grid[at] === trialValues[at]);
       undo(mark);
       if (common.length > 0) {
         for (const at of common) setCell(at, trialValues[at]);
-        return { status: propagate(), cell: -1, value: 1 };
+        const status = propagate();
+        if (status !== 1 || unknown === 0) return { status, cell: i, value: 1 };
       }
       const score = (gainA + 1) * (gainB + 1);
-      if (score > bestScore) { bestScore = score; cell = i; value = gainA >= gainB ? 1 : 2; }
+      impact[i] = Math.sqrt(score) * 1000;
+      choices.push({ cell: i, value: gainA >= gainB ? 1 : 2, score });
     }
+    for (const choice of choices) if (!grid[choice.cell] && choice.score > bestScore) {
+      bestScore = choice.score; cell = choice.cell; value = choice.value;
+    }
+    if (grid[cell]) cell = branchCell();
     return { status: 1, cell, value };
   }
 
@@ -232,6 +246,10 @@ export function solvePuzzle(p: Puzzle, budget = 100_000_000, probeLimit = 48): S
   return { grid: best, solved: false, work, lines: lineCalls, nodes, probes, unknown: bestUnknown };
 }
 
+export function solvePuzzle(p: Puzzle, budget = 400_000_000): SolveResult {
+  return solveFast(p, budget, 0, 0, 9);
+}
+
 export function gridText(p: Puzzle, grid: Uint8Array): string {
   const rows: string[] = [];
   for (let y = 0; y < p.height; y++) {
@@ -247,9 +265,9 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const output = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
   const puzzles = readdirSync(input).sort().map(id => ({ id, p: readPuzzle(readFileSync(join(input, id, 'puzzle.txt'), 'utf8')) }));
   puzzles.sort((a, b) => a.p.width * a.p.height - b.p.width * b.p.height || a.id.localeCompare(b.id));
-  let pool = 300_000_000;
+  let pool = 1_800_000_000;
   for (const { id, p } of puzzles) {
-    const cap = p.width * p.height < 1000 ? 10_000_000 : 60_000_000;
+    const cap = p.width * p.height < 1000 ? 2_000_000 : p.width * p.height < 3000 ? 80_000_000 : 400_000_000;
     const r = solvePuzzle(p, Math.min(cap, pool));
     pool -= r.work;
     mkdirSync(join(output, id), { recursive: true });
