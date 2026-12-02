@@ -1,6 +1,6 @@
 import type { Puzzle, SolveResult } from './main.ts';
 
-// Cell propagation and reversible DFS. All limits measure deterministic work.
+// Cells: 0 unknown, 1 black, 2 white. All limits measure deterministic work.
 export function solveFast(p: Puzzle, budget = 500_000_000, probeTail = true, maxNodes = Infinity): SolveResult {
   const W = p.width, H = p.height, N = W * H, L = W + H;
   const grid = new Uint8Array(N), missing = new Int16Array(L);
@@ -59,6 +59,9 @@ export function solveFast(p: Puzzle, budget = 500_000_000, probeTail = true, max
       missing[(v / W) | 0]++; missing[H + v % W]++;
     }
   }
+  // Paths consume a block and its following separator; a white sentinel lets
+  // the final block end at the boundary. Forward/backward supports are exact.
+  // Cached prefix/suffix clue bounds restrict each DP level's placement band.
   function line(l: number): boolean {
     const n = sizes[l], k = counts[l], base = offsets[l], start = starts[l], step = steps[l];
     const lo = lower[l], hi = upper[l];
@@ -186,6 +189,7 @@ export function solveFast(p: Puzzle, budget = 500_000_000, probeTail = true, max
     for (let v = 0; v < N; v++) belief[v] = messages[v] + messages[N + v];
   }
   function choose(): number {
+    // Messages rank guesses only. Exact propagation validates every branch.
     if (nodes - lastBelief >= 16) { beliefs(20); lastBelief = nodes; }
     let pick = -1, score = -Infinity;
     for (let v = 0; v < N; v++) if (!grid[v] && Math.abs(belief[v]) > score) {
