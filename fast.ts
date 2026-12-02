@@ -1,7 +1,7 @@
 import type { Puzzle, SolveResult } from './main.ts';
 
 // Cell propagation and reversible DFS. All limits measure deterministic work.
-export function solveFast(p: Puzzle, budget = 300_000_000, probeLimit = 8, probeDepth = 4, heuristic = 0): SolveResult {
+export function solveFast(p: Puzzle, budget = 500_000_000, probeTail = true, maxNodes = Infinity): SolveResult {
   const W = p.width, H = p.height, N = W * H, L = W + H;
   const grid = new Uint8Array(N), missing = new Int16Array(L);
   const starts = new Int32Array(L), steps = new Int16Array(L), sizes = new Int16Array(L);
@@ -24,16 +24,17 @@ export function solveFast(p: Puzzle, budget = 300_000_000, probeLimit = 8, probe
   const stride = Math.max(W, H) + 2;
   const forward = new Float64Array((maxK + 1) * stride), backward = new Float64Array(forward.length);
   const cells = new Uint8Array(stride), whites = new Int16Array(stride);
-  const empty = new Uint8Array(stride), diff = new Int16Array(stride), weights = new Float64Array(stride);
-  const rowProb = new Float64Array(N).fill(0.5), colProb = new Float64Array(N).fill(0.5);
+  const empty = new Uint8Array(stride), diff = new Int16Array(stride);
   const messages = new Float64Array(N * 2), product = new Float64Array(stride), marginal = new Float64Array(stride);
   const belief = new Float64Array(N);
-  const impact = new Float64Array(N), trial = new Uint8Array(N), saved = new Int32Array(N);
+  const trial = new Uint8Array(N), saved = new Int32Array(N);
   const trail = new Int32Array(N), queue = new Int16Array(N * 2 + L), dirty = new Uint8Array(L);
   const candidate = new Int32Array(N), rank = new Float64Array(N);
   const lineOrder = Array.from({ length: L }, (_, l) => l);
+  const allowed = new Uint8Array(L), order: number[] = [];
   let top = 0, head = 0, tail = 0, work = 0, lines = 0, nodes = 0, probes = 0;
   let lastBelief = -100;
+  let depth = 0;
   let best = grid.slice(), bestUnknown = N;
 
   function enqueue(l: number) {
@@ -81,7 +82,7 @@ export function solveFast(p: Puzzle, budget = 300_000_000, probeLimit = 8, probe
     if (!total) return false;
     if (!missing[l]) return true;
     backward.fill(0, 0, used); backward[k * stride + n + 1] = 1;
-    empty.fill(0, 0, n + 1); diff.fill(0, 0, n + 1); weights.fill(0, 0, n + 1);
+    empty.fill(0, 0, n + 1); diff.fill(0, 0, n + 1);
     for (let j = k; j >= 0; j--) {
       const off = j * stride, next = off + stride, len = blocks[base + j];
       for (let i = hi[j]; i >= lo[j]; i--) {
@@ -92,16 +93,13 @@ export function solveFast(p: Puzzle, budget = 300_000_000, probeLimit = 8, probe
         if (j < k && e <= n && cells[e] !== 1 && whites[e] === whites[i] && backward[next + e + 1]) {
           const support = backward[next + e + 1];
           ways += support; diff[i]++; diff[e]--; empty[e] = 1;
-          const weight = forward[off + i] * support;
-          weights[i] += weight; weights[e] -= weight;
         }
         if (i !== n + 1) backward[off + i] = ways;
       }
     }
-    let coverage = 0, weight = 0;
-    const prob = l < H ? rowProb : colProb;
+    let coverage = 0;
     for (let i = 0, v = start; i < n; i++, v += step) {
-      coverage += diff[i]; weight += weights[i]; prob[v] = Math.max(0, Math.min(1, weight / total));
+      coverage += diff[i];
       if (!grid[v] && (!coverage || !empty[i])) assign(v, coverage ? 1 : 2, l);
     }
     return true;
@@ -123,17 +121,15 @@ export function solveFast(p: Puzzle, budget = 300_000_000, probeLimit = 8, probe
     if (x + 1 < W && grid[v + 1] === 1) neighbors++;
     if (y && grid[v - W] === 1) neighbors++;
     if (y + 1 < H && grid[v + W] === 1) neighbors++;
-    if (heuristic === 1) return neighbors * 10000 - missing[y] * missing[H + x] + impact[v];
-    if (heuristic === 2) return Math.abs(rowProb[v] + colProb[v] - 1) * 10000 + neighbors * 10;
     return neighbors * 10000 - missing[y] * missing[H + x];
   }
   // Sum-product messages use the same block DAG as exact line propagation.
   // Each factor receives only the opposite line's message (the cavity rule).
   function beliefs(rounds: number) {
-    if (heuristic < 6) messages.fill(0);
     for (let round = 0; round < rounds && work < budget; round++) {
       let change = 0;
       for (let l = 0; l < L; l++) {
+        if (work >= budget) break;
         if (!missing[l]) continue;
         const n = sizes[l], k = counts[l], base = offsets[l], start = starts[l], step = steps[l];
         const lo = lower[l], hi = upper[l], own = l < H ? 0 : N, other = l < H ? N : 0;
@@ -190,43 +186,28 @@ export function solveFast(p: Puzzle, budget = 300_000_000, probeLimit = 8, probe
     for (let v = 0; v < N; v++) belief[v] = messages[v] + messages[N + v];
   }
   function choose(): number {
-    if (heuristic >= 4) {
-      const interval = heuristic === 6 ? 8 : heuristic >= 8 ? 16 : 1;
-      if (nodes - lastBelief >= interval) {
-        beliefs(heuristic === 5 ? 60 : heuristic === 7 ? 4 : heuristic === 6 ? 12 : 20);
-        lastBelief = nodes;
-      }
-      let pick = -1, score = -Infinity;
-      for (let v = 0; v < N; v++) if (!grid[v] && Math.abs(belief[v]) > score) { score = Math.abs(belief[v]); pick = v; }
-      return pick;
-    }
-    let lbest = -1, score = Infinity;
-    for (let l = 0; l < L; l++) if (missing[l]) {
-      const s = heuristic === 3 ? slack[l] * 1000 + missing[l] : missing[l];
-      if (s < score) { score = s; lbest = l; }
-    }
-    let pick = -1, max = -Infinity;
-    for (let i = 0, v = starts[lbest]; i < sizes[lbest]; i++, v += steps[lbest]) if (!grid[v]) {
-      const s = cellRank(v);
-      if (s > max) { max = s; pick = v; }
+    if (nodes - lastBelief >= 16) { beliefs(20); lastBelief = nodes; }
+    let pick = -1, score = -Infinity;
+    for (let v = 0; v < N; v++) if (!grid[v] && Math.abs(belief[v]) > score) {
+      score = Math.abs(belief[v]); pick = v;
     }
     return pick;
   }
-  function lookahead(depth: number): { status: number; cell: number; value: number } {
-    let pick = choose(), value = rowProb[pick] + colProb[pick] >= 1 ? 1 : 2;
-    if (heuristic >= 4) value = belief[pick] >= 0 ? 1 : 2;
-    const limit = heuristic >= 9 && N - top < (heuristic === 10 ? 800 : 300) ? 12 : probeLimit;
-    if ((!limit || depth > probeDepth) && !(heuristic >= 9 && limit)) return { status: 1, cell: pick, value };
+  function lookahead(): { status: number; cell: number; value: number } {
+    let pick = choose(), value = belief[pick] >= 0 ? 1 : 2;
+    if (!probeTail || N - top >= 300) return { status: 1, cell: pick, value };
     let count = 0;
     lineOrder.sort((a, b) => (missing[a] ? slack[a] * 1000 + missing[a] : 1e9) - (missing[b] ? slack[b] * 1000 + missing[b] : 1e9) || a - b);
-    const allowed = new Uint8Array(L);
+    allowed.fill(0);
     for (let t = 0; t < Math.min(8, L); t++) allowed[lineOrder[t]] = 1;
     for (let v = 0; v < N; v++) if (!grid[v] && (allowed[(v / W) | 0] || allowed[H + v % W])) {
       candidate[count++] = v; rank[v] = cellRank(v);
     }
-    const order = Array.from(candidate.subarray(0, count)).sort((a, b) => rank[b] - rank[a] || a - b);
+    order.length = count;
+    for (let t = 0; t < count; t++) order[t] = candidate[t];
+    order.sort((a, b) => rank[b] - rank[a] || a - b);
     let bestScore = -1;
-    for (let t = 0; t < Math.min(limit, count); t++) {
+    for (let t = 0; t < Math.min(12, count); t++) {
       const v = order[t], mark = top;
       if (grid[v]) continue;
       assign(v, 1); probes++;
@@ -254,18 +235,19 @@ export function solveFast(p: Puzzle, budget = 300_000_000, probeLimit = 8, probe
         for (let j = 0; j < commonN; j++) { const at = saved[j]; assign(at, trial[at]); }
         return { status: propagate(), cell: -1, value: 1 };
       }
-      const score = (gainA + 1) * (gainB + 1); impact[v] = Math.sqrt(score) * 1000;
+      const score = (gainA + 1) * (gainB + 1);
       if (score > bestScore) { bestScore = score; pick = v; value = gainA >= gainB ? 1 : 2; }
     }
     return { status: 1, cell: pick, value };
   }
   for (let l = 0; l < L; l++) enqueue(l);
   const marks = new Int32Array(N), choices = new Int32Array(N), values = new Uint8Array(N), second = new Uint8Array(N);
-  let depth = 0, status = propagate();
+  let status = propagate();
   while (status !== 2) {
     if (status === 1 && top === N) return { grid: grid.slice(), solved: true, work, lines, nodes, probes, unknown: 0 };
+    if (nodes >= maxNodes) break;
     if (status === 1) {
-      const choice = lookahead(depth); status = choice.status;
+      const choice = lookahead(); status = choice.status;
       if (status !== 1 || top === N || choice.cell < 0) continue;
       marks[depth] = top; choices[depth] = choice.cell; values[depth] = choice.value; second[depth++] = 0;
       assign(choice.cell, choice.value); nodes++;

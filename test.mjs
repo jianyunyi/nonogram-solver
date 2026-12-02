@@ -22,6 +22,7 @@ for (let mask = 0; mask < 512; mask++) {
   const p = puzzle(rows);
   verify(p, solvePuzzle(p, 1000000));
   verify(p, solveFast(p, 1000000));
+  verify(p, solveFast(p, 1000000, false));
   cases++;
 }
 let state = 0x12345678;
@@ -34,6 +35,7 @@ for (let t = 0; t < 160; t++) {
   const p = puzzle(rows);
   verify(p, solvePuzzle(p, 20000000));
   verify(p, solveFast(p, 20000000));
+  verify(p, solveFast(p, 20000000, false));
   cases++;
 }
 for (const rows of [['.'], ['#'], ['####'], ['#', '.', '#'], ['....', '....']]) {

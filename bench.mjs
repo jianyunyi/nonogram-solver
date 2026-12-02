@@ -1,5 +1,5 @@
 // Local validation only. Entry code never imports this measurement harness.
-import { mkdirSync, readFileSync, writeFileSync, readdirSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync, readdirSync, existsSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { solvePuzzle, readPuzzle, gridText } from './main.ts';
@@ -35,7 +35,7 @@ if (mode === 'solve' || mode === 'baseline' || mode === 'floor' || mode === 'fas
   let baseline;
   if (mode === 'baseline') baseline = await import(join(kit, 'baselines/line-guess/strategy.mjs'));
   let solver = solvePuzzle;
-  if (mode === 'fast') solver = (p, budget, probes) => solveFast(p, budget, probes, Number(process.argv[7] ?? 4), Number(process.argv[8] ?? 0));
+  if (mode === 'fast') solver = Number(process.argv[8] ?? 9) === 17 ? solvePuzzle : (p, budget) => solveFast(p, budget, Number(process.argv[8] ?? 9) !== 8, Number(process.argv[9] ?? Infinity));
   if (mode === 'floor') {
     const { stripTypeScriptTypes } = await import('node:module');
     const r = spawnSync('git', ['show', 'd3baf82:main.ts'], { encoding: 'utf8' });
@@ -59,6 +59,12 @@ if (mode === 'solve' || mode === 'baseline' || mode === 'floor' || mode === 'fas
   writeFileSync(join(root, 'results.json'), JSON.stringify(result, null, 2) + '\n', { flag: 'wx' });
   console.log(JSON.stringify({ totalWall: result.wall, score: result.score }));
   if (official().score !== result.score) throw new Error('Official score disagrees with independent check');
+} else if (mode === 'replay') {
+  for (const name of readdirSync('.bench').sort().filter(s => s.startsWith(label) && existsSync(resolve('.bench', s, 'input')))) {
+    const variant = process.argv[8] ?? '8';
+    const r = spawnSync(process.execPath, ['bench.mjs', 'fast', name + '-guide' + variant + '-' + arg, resolve('.bench', name, 'input'), arg, probeLimit, process.argv[7] ?? '0', variant], { stdio: 'inherit' });
+    if (r.status !== 0) process.exit(r.status ?? 1);
+  }
 } else if (mode === 'suite') {
   for (let i = 0; i < Number(source); i++) {
     const name = label + '-' + i;
@@ -97,14 +103,17 @@ if (mode === 'solve' || mode === 'baseline' || mode === 'floor' || mode === 'fas
   console.log(join(root, match[2].replace('.tar.xz', ''), 'bin/node'));
 } else if (mode === 'run') {
   const start = now();
-  const r = spawnSync(process.execPath, ['main.ts'], { env: { ...process.env, MAKEFUN_INPUT_DIR: source, MAKEFUN_OUTPUT_DIR: join(root, 'output') }, stdio: 'inherit' });
+  const memoryHook = 'data:text/javascript,' + encodeURIComponent('process.once("exit", () => console.error(JSON.stringify({ maxRSSKiB: process.resourceUsage().maxRSS })));');
+  const r = spawnSync(process.execPath, ['--import', memoryHook, 'main.ts'], { env: { ...process.env, MAKEFUN_INPUT_DIR: source, MAKEFUN_OUTPUT_DIR: join(root, 'output') }, encoding: 'utf8' });
+  process.stdout.write(r.stdout); process.stderr.write(r.stderr);
   const wall = seconds(start);
   if (r.status !== 0) process.exit(r.status ?? 1);
   const rows = readdirSync(source).sort().map(id => {
     const p = readPuzzle(readFileSync(join(source, id, 'puzzle.txt'), 'utf8'));
     return { id, solved: check(p, readFileSync(join(root, 'output', id, 'solution.txt'), 'utf8')) };
   });
-  const result = { mode, node: process.version, wall, rows, score: rows.filter(r => r.solved).length * 100000 };
+  const maxRSSKiB = JSON.parse(r.stderr.trimEnd().split('\n').at(-1)).maxRSSKiB;
+  const result = { mode, node: process.version, wall, maxRSSKiB, rows, score: rows.filter(r => r.solved).length * 100000 };
   writeFileSync(join(root, 'results.json'), JSON.stringify(result, null, 2) + '\n', { flag: 'wx' });
   console.log(JSON.stringify(result));
   if (official().score !== result.score) throw new Error('Official score disagrees with independent check');

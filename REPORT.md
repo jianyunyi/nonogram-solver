@@ -24,6 +24,22 @@
   the 600,000 floor. B reveals a useful tradeoff: the message-only variant solves
   one puzzle on which tail probing stalls. Production scheduling will include
   a bounded fallback rather than relying on one search order.
+- The repeated practice outputs were byte-identical. Eight additional generated
+  sets (80 puzzles) measured p90 solved-case nodes/work by tier:
+  1 / 47,306; 1 / 131,787; 179 / 13,722,606; 703 / 137,837,379.
+  All 48 small/medium cases solved. Of 32 large cases, 23 solved at the 400M
+  cap and 9 were censored; these percentiles describe solved cases, not a claim
+  that 90% of every large puzzle solves below that cap.
+- Production first attempts allow 900 decisions / 160M work, followed by a
+  message-only retry capped at 1,800 decisions. Total per-puzzle caps are
+  1M / 3M / 60M / 500M work, with a shared 2B pool and reservations for later
+  puzzles. Rechecking the eight calibration sets with the retry solved 74/80
+  (scores 900k, 700k, 1M, 1M, 900k, 900k, 900k, 1M), versus 71/80 without it.
+  B improved from 800k to 900k. Final isolated timing remains to be measured.
+- Conflict-directed dependency backtracking produced no score gain and was
+  removed. Reversed message sweeps, consensus scoring and a boundary bias
+  did not improve generated-set coverage over the retained pair of searches;
+  their code was removed too. No failed CDCL experiment remains in the entry.
 
 Implementation and validation are in progress. All source was written in this
 session; the entry has no dependencies. Local artifacts stay under `.bench/`
