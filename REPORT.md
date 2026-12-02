@@ -58,6 +58,9 @@ Two additional seeds were generated **after freezing the implementation**:
 Both fresh sets answered all ten puzzles and passed independent clue checks.
 Their remaining unsolved instance was i008. Each full set was run twice;
 the outputs were byte-identical. Repeat walls were 6.027 s and 6.806 s.
+Per-puzzle size/status/work/timing records are retained in
+`.bench/r2-frozen-{d,e}-table/results.json`; those outputs also match the
+packaged runs byte for byte.
 
 Production limits use the calibration data reported below: first attempt
 900 decisions / 160M work, second attempt at most 1,800 decisions, and area-based
@@ -133,6 +136,8 @@ and are excluded from git. Nothing has been submitted to make.fun.
 Use the kit's unmodified house baseline, generator and official scorer. Check
 every output independently by recomputing row and column runs. Pin runs to CPU 0.
 Timing is confined to `bench.mjs`; the solver uses deterministic DP work budgets.
+Development calibration runs also used other pinned cores concurrently; their
+work/node counts calibrate limits. Final reported timings use CPU 0 in isolation.
 
 ## Development log
 
